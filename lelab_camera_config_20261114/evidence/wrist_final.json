@@ -1,0 +1,20 @@
+{
+  "device": "/dev/v4l/by-id/usb-ZSKJ-260319-K_Integrated_Webcam_HD-video-index0",
+  "backup": "/home/vla/vla/pi05_infer/validation/wrist_anti_flicker/before_20261108_210129.json",
+  "settings": {
+    "power_line_frequency": 1,
+    "auto_exposure": 3,
+    "exposure_time_absolute": 156,
+    "backlight_compensation": 121,
+    "brightness": 0,
+    "gain": 1,
+    "gamma": 84,
+    "saturation": 69
+  },
+  "after": "power_line_frequency: 1\nbacklight_compensation: 121\nbrightness: 0\ngain: 1\ngamma: 84\nsaturation: 69\nauto_exposure: 3 (Aperture Priority Mode)\nexposure_time_absolute: 156",
+  "stream": "Streaming Parameters Video Capture:\n\tCapabilities     : timeperframe\n\tFrames per second: 30.000 (30/1)\n\tRead buffers     : 0",
+  "user_feedback": "Requested exact restoration to the settings before the first wrist adjustment",
+  "status": "restored_to_original",
+  "restored_at": "2026-11-08T21:04:58.933190+08:00",
+  "restore_backup": "/home/vla/vla/pi05_infer/validation/wrist_anti_flicker/before_20261108_210129.json"
+}

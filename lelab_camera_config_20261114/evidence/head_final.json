@@ -1,0 +1,16 @@
+{
+  "device": "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0",
+  "backup": "/home/vla/vla/pi05_infer/validation/head_anti_flicker/before_20261108_205411.json",
+  "exposure_ms": 20,
+  "after": "brightness: -8\npower_line_frequency: 1\nauto_exposure: 1 (Manual Mode)\nexposure_time_absolute: 200\nexposure_dynamic_framerate: 0",
+  "settings": {
+    "brightness": -8,
+    "power_line_frequency": 1,
+    "auto_exposure": 1,
+    "exposure_time_absolute": 200,
+    "exposure_dynamic_framerate": 0
+  },
+  "user_feedback": "Flicker disappeared at 20ms; brightness slightly high; adjusted brightness from 0 to -8",
+  "before_reapply": "brightness: 0\npower_line_frequency: 1\nauto_exposure: 3 (Aperture Priority Mode)\nexposure_time_absolute: 157\nexposure_dynamic_framerate: 1",
+  "reapplied_at": "2026-11-08T22:15:01.992588+08:00"
+}

@@ -1,0 +1,13 @@
+{
+  "export_date": "2026-11-14",
+  "offline_tests": {
+    "passed": 6,
+    "output": "test_automatic_modes_restored_after_write_failure (__main__.ExportTests.test_automatic_modes_restored_after_write_failure) ... ok\ntest_automatic_values_can_drift_but_manual_values_cannot (__main__.ExportTests.test_automatic_values_can_drift_but_manual_values_cannot) ... ok\ntest_final_targets_match_verified_records (__main__.ExportTests.test_final_targets_match_verified_records) ... ok\ntest_historical_controls_and_ranges (__main__.ExportTests.test_historical_controls_and_ranges) ... ok\ntest_missing_controls_fail_preflight (__main__.ExportTests.test_missing_controls_fail_preflight) ... ok\ntest_successful_write_order_preserves_final_modes (__main__.ExportTests.test_successful_write_order_preserves_final_modes) ... ok\n\n----------------------------------------------------------------------\nRan 6 tests in 0.001s\n\nOK\n"
+  },
+  "syntax_check": "passed",
+  "hardware_write_test": "not_run",
+  "actual_frame_test": "not_run",
+  "reason": "WSL has no V4L2 camera nodes and LeLab cameras endpoint returned [] at export time.",
+  "current_hardware_modified": false,
+  "settings_source": "Historical complete backups plus last verified final settings; see evidence/."
+}

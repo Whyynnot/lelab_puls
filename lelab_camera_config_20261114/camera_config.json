@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "export_date": "2026-11-14",
+  "timezone": "Asia/Hong_Kong",
+  "source_state": "last_verified_configuration_not_live_snapshot",
+  "live_probe": {
+    "lelab_health": "ok",
+    "cameras": [],
+    "description": "导出时 WSL 无相机节点且 LeLab cameras 为空；未写入或改变当前相机。"
+  },
+  "notes": [
+    "head 保留 20ms 手动曝光与亮度 -8；wrist 使用用户要求恢复的原始自动曝光配置。",
+    "曝光时间单位为 100 微秒。wrist 的 156 是自动曝光关闭时可写的缓存值，不代表自动模式下固定 15.6ms 曝光。",
+    "自动白平衡开启时，白平衡温度 4600 是历史缓存值，并非固定色温。"
+  ],
+  "cameras": {
+    "head": {
+      "device": "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0",
+      "expected_card": "USB2.0_CAM1",
+      "capture": {
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+        "fourcc": "MJPG",
+        "rotation": 0
+      },
+      "controls": {
+        "brightness": -8,
+        "contrast": 42,
+        "saturation": 64,
+        "hue": 0,
+        "white_balance_automatic": 1,
+        "gamma": 100,
+        "gain": 0,
+        "power_line_frequency": 1,
+        "white_balance_temperature": 4600,
+        "sharpness": 3,
+        "backlight_compensation": 1,
+        "auto_exposure": 1,
+        "exposure_time_absolute": 200,
+        "exposure_dynamic_framerate": 0
+      },
+      "automatic_value_controls": [
+        "white_balance_temperature"
+      ],
+      "source": {
+        "full_controls": "evidence/head_before.json",
+        "final_verified_controls": "evidence/head_final.json",
+        "description": "完整历史备份叠加最终回读确认的修改；其余参数沿用历史备份，未于本次在线复核。"
+      }
+    },
+    "wrist": {
+      "device": "/dev/v4l/by-id/usb-ZSKJ-260319-K_Integrated_Webcam_HD-video-index0",
+      "expected_card": "Integrated_Webcam_HD",
+      "capture": {
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+        "fourcc": "MJPG",
+        "rotation": 0
+      },
+      "controls": {
+        "brightness": 0,
+        "contrast": 3,
+        "saturation": 69,
+        "hue": 0,
+        "white_balance_automatic": 1,
+        "gamma": 84,
+        "gain": 1,
+        "power_line_frequency": 1,
+        "white_balance_temperature": 4600,
+        "sharpness": 2,
+        "backlight_compensation": 121,
+        "auto_exposure": 3,
+        "exposure_time_absolute": 156
+      },
+      "automatic_value_controls": [
+        "white_balance_temperature",
+        "exposure_time_absolute"
+      ],
+      "source": {
+        "full_controls": "evidence/wrist_before.json",
+        "final_verified_controls": "evidence/wrist_final.json",
+        "description": "完整历史备份叠加最终回读确认的修改；其余参数沿用历史备份，未于本次在线复核。"
+      }
+    }
+  }
+}

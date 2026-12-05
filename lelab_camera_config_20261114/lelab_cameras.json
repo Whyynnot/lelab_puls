@@ -1,0 +1,22 @@
+{
+  "cameras": {
+    "head": {
+      "type": "opencv",
+      "camera_index": "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0",
+      "width": 640,
+      "height": 480,
+      "fps": 30,
+      "fourcc": "MJPG",
+      "rotation": 0
+    },
+    "wrist": {
+      "type": "opencv",
+      "camera_index": "/dev/v4l/by-id/usb-ZSKJ-260319-K_Integrated_Webcam_HD-video-index0",
+      "width": 640,
+      "height": 480,
+      "fps": 30,
+      "fourcc": "MJPG",
+      "rotation": 0
+    }
+  }
+}
