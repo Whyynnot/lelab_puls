@@ -1,38 +1,64 @@
-.venv/
-.cache/
+# Python bytecode, virtual environments, and package/build output
 __pycache__/
 *.py[cod]
 *.egg-info/
+.venv/
+venv/
+env/
+build/
+dist/
+site/
+
+# Frontend dependencies and generated bundles
+node_modules/
+**/node_modules/
+**/dist/
+**/build/
+
+# Test, type-check, lint, and tool caches
 .pytest_cache/
 .ruff_cache/
-node_modules/
-dist/
-build/
+.mypy_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+.DS_Store
+Thumbs.db
+
+# Local environment and machine-specific configuration
 .env
 .env.*
 !.env.example
 *.local.json
 *.local.yaml
+*.local.yml
 lelab/profiles/*.json
+
+# Runtime state, logs, generated results, and user data
 lelab/logs/
 lelab/runtime/
-artifacts/
-models/
-datasets/
-validation/
-outputs/
-PI05client/.venv/
-PI05client/outputs/
-PI05client/__pycache__/
-PI05client/**/*.py[cod]
 logs/
-*.log
+outputs/
+artifacts/
+validation/
+datasets/
+models/
+PI05client/outputs/
+
+# Model weights, datasets, recordings, and archives
 *.safetensors
 *.pt
 *.pth
 *.npz
 *.mp4
 *.parquet
+*.rrd
+
+# Credentials and private keys
 *.pem
 *.key
-.DS_Store
+id_rsa
+id_ed25519
