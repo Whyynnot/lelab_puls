@@ -48,7 +48,7 @@ def pi05client_root():
 class RemotePIRequest(BaseModel):
     task: str = Field(min_length=1, max_length=1024)
     seconds: float = Field(default=30, gt=0, le=3600)
-    port: str = '/dev/ttyACM0'
+    port: str = '/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E112959-if00'
     head_camera: str
     wrist_camera: str
     endpoint: str = 'tcp/127.0.0.1:17448'
@@ -74,7 +74,8 @@ def remote_pi_status():
 @app.get('/api/pi05/cameras')
 def remote_pi_cameras():
     try:
-        cameras = json.loads((ROOT.parent/'camera_config/camera_config.json').read_text())['cameras']
+        from camera_config import profiles
+        cameras = profiles()
         result = {}
         for role in ('head', 'wrist'):
             config = cameras[role]

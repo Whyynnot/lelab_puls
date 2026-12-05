@@ -29,8 +29,9 @@ def synthetic_rgb(height: int, width: int, view: int) -> np.ndarray:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--endpoint", default="tcp/127.0.0.1:17449")
-    parser.add_argument("--deployment", default="pi05-so101")
+    parser.add_argument("--endpoint", default="tcp/127.0.0.1:17448")
+    parser.add_argument("--mode", choices=("rtc_guided", "chunk"), default="rtc_guided")
+    parser.add_argument("--deployment", default="so101-pi05-test")
     parser.add_argument("--task", default="pick up the red block and put it on the plate")
     parser.add_argument("--requests", type=int, default=2, help="Number of requests; 0 runs until interrupted")
     parser.add_argument("--interval", type=float, default=1.0, help="Seconds between requests")
@@ -42,11 +43,10 @@ def main() -> int:
     config = RemoteInferenceConfig(
         endpoint=args.endpoint,
         deployment=args.deployment,
-        semantics="so101-degrees-gripper-percent-v1",
-        mode="chunk",
+        semantics="so101-checkpoint-units-v1",
+        mode=args.mode,
         chunk_merge="append",
-        encoding="jpeg",
-        jpeg_quality=80,
+        encoding="raw",
         handshake_timeout_s=args.timeout,
         action_timeout_s=args.timeout,
         startup_timeout_s=args.timeout,
@@ -58,20 +58,20 @@ def main() -> int:
         caps = client.capabilities
         expected = {
             "observation.state": (6,),
-            "observation.images.wrist": (480, 640, 3),
-            "observation.images.head": (480, 640, 3),
+            "observation.images.wrist": (224, 224, 3),
+            "observation.images.head": (224, 224, 3),
         }
         actual = {feature.name: feature.shape for feature in caps.features}
         if actual != expected:
             raise RuntimeError(f"Unexpected server observation schema: {actual}")
-        if ExecutionMode.CHUNK not in caps.modes or caps.language:
+        if ExecutionMode(args.mode) not in caps.modes or caps.language:
             raise RuntimeError(f"Unexpected server capabilities: modes={caps.modes}, language={caps.language}")
         client.admit(
             features=caps.features,
             action_feature=caps.action_feature,
-            semantics=client.descriptor["semantics"],
+            semantics=config.semantics,
             action_interval=caps.action_interval,
-            mode="chunk",
+            mode=args.mode,
         )
         print(
             f"Connected deployment={args.deployment} instance={client.instance_id}; "
@@ -85,8 +85,8 @@ def main() -> int:
             observation = ObservationSnapshot(
                 {
                     "observation.state": state,
-                    "observation.images.wrist": synthetic_rgb(480, 640, 0),
-                    "observation.images.head": synthetic_rgb(480, 640, 1),
+                    "observation.images.wrist": synthetic_rgb(224, 224, 0),
+                    "observation.images.head": synthetic_rgb(224, 224, 1),
                 },
                 time.monotonic(),
                 args.task,
@@ -97,7 +97,7 @@ def main() -> int:
                 continuation=QueueSnapshot(0, 0, 0, None, None, ()),
                 request_id=uuid4().hex,
                 generation=client.generation,
-                mode=ExecutionMode.CHUNK,
+                mode=ExecutionMode(args.mode),
                 delay=0,
                 submitted_at=time.monotonic(),
             )
@@ -105,7 +105,8 @@ def main() -> int:
             chunk = client.infer(request)
             elapsed = time.monotonic() - started
             actions = chunk.canonical_actions.detach().cpu().numpy()
-            if actions.shape != (caps.execution_steps, *caps.action_feature.shape):
+            steps = caps.prediction_steps if args.mode == "rtc_guided" else caps.execution_steps
+            if actions.shape != (steps, *caps.action_feature.shape):
                 raise RuntimeError(f"Unexpected action shape: {actions.shape}")
             if not np.isfinite(actions).all():
                 raise RuntimeError("Server returned non-finite action values")

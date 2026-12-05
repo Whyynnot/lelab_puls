@@ -1,4 +1,5 @@
 import React, { createContext, useContext, ReactNode, useState, useCallback, useMemo } from "react";
+import { isHostedSpace } from "@/lib/isHostedSpace";
 
 interface ApiContextType {
   baseUrl: string;
@@ -31,7 +32,7 @@ const resolveInitialBaseUrl = (): string => {
     }
   }
 
-  return DEFAULT_LOCALHOST;
+  return import.meta.env.DEV || isHostedSpace() ? DEFAULT_LOCALHOST : window.location.origin;
 };
 
 export const ApiProvider: React.FC<{ children: ReactNode }> = ({

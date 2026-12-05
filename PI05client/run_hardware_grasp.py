@@ -11,6 +11,7 @@ import argparse
 import json
 import math
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -33,11 +34,10 @@ from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 
 
 # Locate the shared workspace camera package independently of the launch directory.
-import sys as _camera_sys
 from pathlib import Path as _CameraPath
 for _camera_parent in _CameraPath(__file__).resolve().parents:
     if (_camera_parent / "camera_config" / "camera_config.json").is_file():
-        _camera_sys.path.insert(0, str(_camera_parent))
+        sys.path.insert(0, str(_camera_parent))
         break
 
 from camera_config import profiles, install_lerobot_camera_defaults
@@ -69,20 +69,25 @@ def camera_source(value: str) -> int | str:
     return text
 
 
-def pad_to_square(frame: np.ndarray) -> np.ndarray:
-    image = np.ascontiguousarray(frame)
-    if image.ndim != 3 or image.shape[2] != 3:
-        raise RuntimeError(f"camera frame shape {image.shape}")
-    height, width = image.shape[:2]
-    ratio = max(width / 224, height / 224)
-    resized_h, resized_w = int(height / ratio), int(width / ratio)
+def wire_rgb(frame: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    image = np.asarray(frame)
+    if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
+        raise ValueError(f"Expected HWC RGB uint8, got {image.shape} {image.dtype}")
+    height, width, channels = shape
+    if channels != 3 or min(height, width) <= 0:
+        raise ValueError(f"Expected a negotiated RGB shape, got {shape}")
+    if image.shape == (height, width, channels):
+        return np.ascontiguousarray(image)
+    # Match the hardware client's camera geometry on the reference machine.
+    ratio = max(image.shape[1] / width, image.shape[0] / height)
+    rows = max(1, int(image.shape[0] / ratio))
+    cols = max(1, int(image.shape[1] / ratio))
     tensor = torch.from_numpy(image.copy()).permute(2, 0, 1).unsqueeze(0).float()
-    resized = F.interpolate(tensor, size=(resized_h, resized_w), mode="bilinear", align_corners=False)
-    resized = resized.round().clamp(0, 255).to(torch.uint8)
-    top = (224 - resized_h) // 2
-    left = (224 - resized_w) // 2
-    padded = F.pad(resized, (left, 224 - resized_w - left, top, 224 - resized_h - top))
-    return padded.squeeze(0).permute(1, 2, 0).numpy()
+    resized = F.interpolate(tensor, size=(rows, cols), mode="bilinear", align_corners=False)
+    pixels = resized.round().clamp(0, 255).to(torch.uint8)
+    top, left = (height - rows) // 2, (width - cols) // 2
+    padded = F.pad(pixels, (left, width - cols - left, top, height - rows - top))
+    return padded.squeeze(0).permute(1, 2, 0).contiguous().numpy()
 
 
 def clip_target(command: dict[str, float], current: dict[str, float]) -> dict[str, float]:
@@ -117,12 +122,13 @@ def state_vector(observation: dict) -> np.ndarray:
     return np.asarray([float(observation[name]) for name in JOINTS], dtype=np.float32)
 
 
-def capture_features(robot) -> dict[str, np.ndarray]:
+def capture_features(robot, features) -> dict[str, np.ndarray]:
+    shapes = {f.name: f.shape for f in features}
     observation = robot.get_observation()
     return {
         "observation.state": state_vector(observation),
-        "observation.images.head": pad_to_square(observation["head"]),
-        "observation.images.wrist": pad_to_square(observation["wrist"]),
+        "observation.images.head": wire_rgb(observation["head"], shapes["observation.images.head"]),
+        "observation.images.wrist": wire_rgb(observation["wrist"], shapes["observation.images.wrist"]),
         "measured": {name: float(observation[name]) for name in JOINTS},
     }
 
@@ -178,8 +184,8 @@ def run_rtc_control(robot, client, args, period: float, initial: dict[str, float
             return
         delay = estimate_delay(last, period, mode, 0, available)
         if available:
-            delay = min(delay, available, prediction_steps - 1)
-        captured = capture_features(robot)
+            delay = min(delay, available, client.capabilities.rtc_horizon, prediction_steps - 1)
+        captured = capture_features(robot, client.capabilities.features)
         request = ChunkRequest(
             observation=observation_snapshot(captured, args.task),
             continuation=snapshot,
@@ -279,6 +285,80 @@ def action_dict(action: torch.Tensor) -> dict[str, float]:
     return {name: float(values[index]) for index, name in enumerate(JOINTS)}
 
 
+def connect_calibrated_follower(robot, port: str) -> None:
+    leader = Path("/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E115814-if00")
+    if leader.exists() and Path(port).resolve() == leader.resolve():
+        raise ValueError(f"{port} is the leader. Select the follower USB serial 5B8E112959.")
+    robot.bus.connect()
+    try:
+        if not robot.calibration:
+            raise RuntimeError(f"Missing follower calibration: {robot.calibration_fpath}")
+        if not robot.is_calibrated:
+            raise RuntimeError(
+                f"Motor calibration on {port} differs from {robot.calibration_fpath}. "
+                "Verify the follower serial and its calibration profile."
+            )
+    except BaseException:
+        robot.bus.disconnect(disable_torque=False)
+        raise
+
+
+def pending_motor_settings(robot):
+    """Compare the SO-101's STS3215 registers with LeRobot's follower settings."""
+    bus = robot.bus
+    motors = list(bus.motors)
+    settings = [
+        ("Return_Delay_Time", motors, 0),
+        ("Maximum_Acceleration", motors, 254),
+        ("Acceleration", motors, 254),
+        ("Phase", motors, None),  # Preserve all bits except the STS3215 wrap bit.
+        ("Operating_Mode", motors, 0),  # STS3215 position mode
+        ("P_Coefficient", motors, robot.config.position_p_coefficient),
+        ("I_Coefficient", motors, robot.config.position_i_coefficient),
+        ("D_Coefficient", motors, robot.config.position_d_coefficient),
+        ("Max_Torque_Limit", ["gripper"], 500),
+        ("Protection_Current", ["gripper"], 250),
+        ("Overload_Torque", ["gripper"], 25),
+    ]
+    changes = []
+    for register, names, target in settings:
+        actual = bus.sync_read(register, names, normalize=False, num_retry=2)
+        for name in names:
+            value = actual[name]
+            expected = value & ~0x10 if target is None else target
+            if value != expected:
+                changes.append((register, name, expected))
+    return changes
+
+
+def configure_and_hold(robot):
+    bus = robot.bus
+    changes = pending_motor_settings(robot)
+    print(f"Follower startup: {len(changes)} motor settings need updating", flush=True)
+    if changes:
+        bus.disable_torque(num_retry=2)
+        torque = bus.sync_read("Torque_Enable", normalize=False, num_retry=2)
+        if any(torque[name] != 0 for name in bus.motors):
+            raise RuntimeError(f"Could not verify torque off before configuration: {torque}")
+        for register, motor, value in changes:
+            bus.write(register, motor, value, normalize=False, num_retry=2)
+        remaining = pending_motor_settings(robot)
+        if remaining:
+            raise RuntimeError(f"Motor configuration readback differs: {remaining}")
+
+    # Set and read back the current encoder ticks just before enabling torque.
+    # The arm can settle during camera startup or while torque is disabled.
+    targets = bus.sync_read("Present_Position", normalize=False, num_retry=2)
+    bus.sync_write("Goal_Position", targets, normalize=False, num_retry=2)
+    if bus.sync_read("Goal_Position", normalize=False, num_retry=2) != targets:
+        raise RuntimeError("Motor hold targets did not match the current position on readback")
+    bus.enable_torque(num_retry=2)
+    torque = bus.sync_read("Torque_Enable", normalize=False, num_retry=2)
+    if any(torque[name] != 1 for name in bus.motors):
+        raise RuntimeError(f"Could not verify torque on for all follower motors: {torque}")
+    return bus.sync_read("Present_Position", num_retry=2)
+
+
 def main() -> None:
     # Ctrl+C already raises KeyboardInterrupt. Convert common termination
     # signals into the same graceful path so the finally block can reset first.
@@ -296,7 +376,9 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=SECONDS)
     parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--task", default=TASK)
-    parser.add_argument("--port", default="/dev/ttyACM0", help="SO101 serial device")
+    parser.add_argument("--port", default="/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E112959-if00", help="SO101 serial device")
+    parser.add_argument("--calibration-id", default="so101-5B8E112959", help="LeRobot follower calibration profile")
+    parser.add_argument("--check-calibration", action="store_true", help="Read calibration and exit without enabling motors")
     parser.add_argument("--head-camera", default=shared_cameras["head"]["device"])
     parser.add_argument("--wrist-camera", default=shared_cameras["wrist"]["device"])
     parser.add_argument("--endpoint", default="tcp/127.0.0.1:17448")
@@ -306,7 +388,8 @@ def main() -> None:
     parser.add_argument(
         "--rtc-horizon",
         type=int,
-        default=25,        help="Refill the action queue when fewer than this many steps remain",
+        default=25,
+        help="Refill the action queue when fewer than this many steps remain",
     )
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -315,7 +398,7 @@ def main() -> None:
     torch.set_num_threads(1)
     robot = SO101Follower(
         SO101FollowerConfig(
-            id="SO101",
+            id=args.calibration_id,
             port=args.port,
             disable_torque_on_disconnect=True,
             max_relative_target=None,
@@ -340,6 +423,11 @@ def main() -> None:
             },
         )
     )
+    if args.check_calibration:
+        connect_calibrated_follower(robot, args.port)
+        robot.bus.disconnect(disable_torque=False)
+        print(f"Calibration matches: {args.port} -> {robot.calibration_fpath}")
+        return
     sent = 0
     clipped = 0
     inferences = 0
@@ -354,21 +442,10 @@ def main() -> None:
             f"Connecting arm on {args.port} and cameras head={head_camera} wrist={wrist_camera}",
             flush=True,
         )
-        robot.bus.connect()
-        if not robot.calibration:
-            raise RuntimeError(
-                "missing calibration file for SO101. Expected "
-                "~/.cache/huggingface/lerobot/calibration/robots/so_follower/SO101.json"
-            )
-        if not robot.is_calibrated:
-            print("Motors differ from the saved calibration; writing SO101.json", flush=True)
-            robot.bus.disable_torque()
-            robot.bus.write_calibration(robot.calibration)
-        present = robot.bus.sync_read("Present_Position", num_retry=2)
-        robot.bus.sync_write("Goal_Position", present)
+        connect_calibrated_follower(robot, args.port)
         for camera in robot.cameras.values():
             camera.connect()
-        robot.configure()
+        present = configure_and_hold(robot)
         initial = {f"{name}.pos": float(value) for name, value in present.items()}
         print("Arm holding current pose", json.dumps(initial), flush=True)
 
@@ -410,7 +487,7 @@ def main() -> None:
             )
             started = time.perf_counter()
             while time.perf_counter() - started < args.seconds:
-                captured = capture_features(robot)
+                captured = capture_features(robot, client.capabilities.features)
                 current = captured["measured"]
                 request = ChunkRequest(
                     observation=observation_snapshot(captured, args.task),
@@ -478,13 +555,22 @@ def main() -> None:
                 final_read = robot.bus.sync_read("Present_Position", num_retry=2)
             except Exception:
                 final_read = None
-            if robot.is_connected:
-                robot.disconnect()
-            else:
+            cleanup_errors = []
+            try:
                 robot.bus.disconnect(robot.config.disable_torque_on_disconnect)
-                for cam in robot.cameras.values():
+            except Exception as exc:
+                cleanup_errors.append(f"motor disconnect: {exc}")
+            for cam in robot.cameras.values():
+                try:
                     if cam.is_connected:
                         cam.disconnect()
+                except Exception as exc:
+                    cleanup_errors.append(f"camera disconnect: {exc}")
+            if cleanup_errors:
+                details = ", ".join(cleanup_errors)
+                print(f"DISCONNECT_FAILED {details}", flush=True)
+                if error is None:
+                    error = details
             if final_read is not None:
                 final = {f"{name}.pos": float(value) for name, value in final_read.items()}
         args.output.write_text(
@@ -509,6 +595,8 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
+        if error is not None and sys.exc_info()[0] is None:
+            raise RuntimeError(error)
 
 
 if __name__ == "__main__":

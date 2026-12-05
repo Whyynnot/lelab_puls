@@ -6,5 +6,7 @@ if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
   echo "Missing $ROOT/.venv. Create it with: uv venv --python 3.12 .venv && see README." >&2
   exit 1
 fi
-export PYTHONPATH="$ROOT/lerobot-source/src${PYTHONPATH:+:$PYTHONPATH}"
+if [[ -f "$ROOT/lerobot-source/src/lerobot/datasets/lerobot_dataset.py" ]]; then
+  export PYTHONPATH="$ROOT/lerobot-source/src${PYTHONPATH:+:$PYTHONPATH}"
+fi
 exec "$ROOT/.venv/bin/python" -u "$ROOT/run_hardware_grasp.py" "$@"
