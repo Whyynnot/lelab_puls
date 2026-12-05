@@ -39,6 +39,12 @@ _pi_process = None
 _pi_stopping = False
 
 
+def pi05client_root():
+    """Resolve the bundled PI05 hardware client, with an optional override."""
+    configured = os.environ.get('LELAB_PI05CLIENT_DIR')
+    return Path(configured).expanduser().resolve() if configured else ROOT/'PI05client'
+
+
 class RemotePIRequest(BaseModel):
     task: str = Field(min_length=1, max_length=1024)
     seconds: float = Field(default=30, gt=0, le=3600)
@@ -85,10 +91,21 @@ def remote_pi_cameras():
 def remote_pi_start(request: RemotePIRequest):
     global _pi_process, _pi_stopping
     rollout.handle_inference_status()
-    root = ROOT.parent/'PI05client'
+    root = pi05client_root()
     script = root/'run_hardware_grasp.sh'
-    if not script.is_file() or not (root/'.venv/bin/python').exists():
-        raise HTTPException(503, 'PI05client 或其 Python 环境不存在')
+    if not script.is_file():
+        raise HTTPException(
+            503,
+            '未找到 PI05 硬件客户端脚本。此功能需要单独安装 PI05client；'
+            f'当前查找目录：{root}。请检出客户端仓库并设置环境变量 '
+            'LELAB_PI05CLIENT_DIR 为包含 run_hardware_grasp.sh 的目录。'
+        )
+    if not (root/'.venv/bin/python').is_file():
+        raise HTTPException(
+            503,
+            f'PI05client Python 环境不存在：{root}/.venv/bin/python。'
+            f'请在 {root} 中按客户端说明创建 .venv 并安装依赖。'
+        )
     if not request.task.strip() or not request.endpoint.strip() or not request.deployment.strip():
         raise HTTPException(400, '任务、服务端地址和部署名不能为空')
     for name, value in [('机械臂', request.port), ('head 相机', request.head_camera), ('wrist 相机', request.wrist_camera)]:

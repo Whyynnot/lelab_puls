@@ -1,4 +1,5 @@
 .venv/
+.cache/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -20,6 +21,10 @@ models/
 datasets/
 validation/
 outputs/
+PI05client/.venv/
+PI05client/outputs/
+PI05client/__pycache__/
+PI05client/**/*.py[cod]
 logs/
 *.log
 *.safetensors

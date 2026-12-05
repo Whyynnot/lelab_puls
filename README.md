@@ -160,3 +160,7 @@ bash scripts/setup.sh
 ## 本工作区共用相机参数
 
 head/wrist 使用 `../camera_config/camera_config.json`。每次连接自动应用并核对硬件参数，修改公共文件后重新打开相机即可。Linux 需安装 `v4l-utils`；完整说明见 `../camera_config/README.md`。
+
+## 可选 PI05 硬件客户端
+
+`/pi05` 远程推理页面使用仓库内置的 `PI05client/` 源码；首次使用仍需在该目录创建 `.venv` 并安装 `requirements-client.txt` 中的依赖。若要使用其他客户端目录，可在启动 LeLab 前设置 `LELAB_PI05CLIENT_DIR` 为包含 `run_hardware_grasp.sh` 的目录。此功能为可选项，未配置客户端环境不会影响 LeLab 的其他页面。
