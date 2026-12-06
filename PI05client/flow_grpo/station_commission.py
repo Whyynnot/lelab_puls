@@ -38,13 +38,23 @@ def inspect_frame(args, profile):
         node = Path(c["camera_id"]).resolve(strict=True)
         if not node.is_char_device() or node.parent != Path("/dev") or not node.name.startswith("video"):
             raise ValueError(f"Expected a V4L2 head camera device: {node}")
-        check = subprocess.run(["fuser", "--", str(node)], capture_output=True)
+        check = subprocess.run(["fuser", str(node)], capture_output=True)
         if check.returncode != 1 or check.stderr:
             raise ValueError(f"Head camera is busy or its ownership could not be checked: {node}")
         cap = cv2.VideoCapture(str(node), cv2.CAP_V4L2)
         try:
-            ok, frame = cap.read()
-            if not ok or list(frame.shape[1::-1]) != c["resolution"]:
+            # Match the hardware client. Raw YUYV can exceed the USB/IP bandwidth.
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH,c["resolution"][0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT,c["resolution"][1])
+            cap.set(cv2.CAP_PROP_FPS,30)
+            deadline = time.monotonic() + 5
+            usable = 0
+            while time.monotonic() < deadline and usable < 12:
+                ok, frame = cap.read()
+                if ok and list(frame.shape[1::-1]) == c["resolution"]:
+                    usable += 1
+            if usable < 12 or not ok:
                 raise ValueError("Head camera unavailable or resolution differs from the profile")
         finally:
             cap.release()

@@ -135,7 +135,7 @@ class HardwareRig:
         devices = [port] + [cameras[role]["device"] for role in ("head", "wrist")]
         for name in devices:
             path = Path(name).resolve(strict=True)
-            probe = subprocess.run(["fuser", "--", str(path)], capture_output=True, text=True)
+            probe = subprocess.run(["fuser", str(path)], capture_output=True, text=True)
             if probe.returncode != 1 or probe.stderr.strip():
                 raise RuntimeError(f"Device busy or ownership check failed: {path}")
         configs = {
@@ -342,6 +342,8 @@ def main():
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--synthetic", action="store_true")
     mode.add_argument("--hardware", action="store_true")
+    mode.add_argument("--probe",type=Path,metavar="OBSERVATION_NPZ",
+                      help="Test captured inputs without actuating or creating a training episode")
     mode.add_argument("--republish", type=Path, metavar="EPISODE_JSON",
                       help="Re-send a saved receipt, without loading robot code or opening devices")
     p.add_argument("--url", default="http://127.0.0.1:17449")
@@ -365,6 +367,12 @@ def main():
     args = p.parse_args()
     if args.evaluation and args.update_after_group:
         p.error("held-out evaluation cannot request an update")
+    if args.probe:
+        with np.load(args.probe,allow_pickle=False) as obs:
+            body = dict(state=vec(obs["state"]).tolist(),task=str(obs["task"].item()),
+                        head_jpeg=jpeg(obs["head"]),wrist_jpeg=jpeg(obs["wrist"]))
+        print(json.dumps(rpc(args.url,"/probe",body,args.timeout),allow_nan=False))
+        return
     if args.republish:
         report = json.loads(args.republish.read_text(encoding="utf-8"))
         publish(args.url, report, args.republish.parent)
