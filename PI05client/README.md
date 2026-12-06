@@ -59,3 +59,7 @@ UVC 相机经常是采集节点和元数据节点交替出现，抓取要用能�
 程序连接机械臂后会记录启动时的关节姿态。运行期间收到 Ctrl+C、SIGTERM、SIGHUP、SIGQUIT，或遇到异常退出时，会在断开电机前尝试逐步回到该姿态；每步最多移动 10 度，最多等待 30 秒。若设备已断开或尚未成功读取初始姿态，则跳过复位。
 
 默认从仓库根目录的 `camera_config/camera_config.json` 加载两路相机的稳定设备路径和采集参数。Linux 需安装 `v4l-utils`。
+
+## SO-101 Flow-GRPO
+
+[同步采样、训练与验收](./flow_grpo/README.md)

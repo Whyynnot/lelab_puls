@@ -1,0 +1,38 @@
+{
+  "commissioned": false,
+  "calibration_id": "",
+  "block_ids": ["a", "b", "c"],
+  "edge_mm": null,
+  "contact_tolerance_mm": null,
+  "support_offset_mm": null,
+  "tilt_deg": null,
+  "motion_mm": null,
+  "motion_deg": null,
+  "open_min": null,
+  "withdraw_mm": null,
+  "layout_tolerance_mm": null,
+  "min_frames": null,
+  "window_s": null,
+  "max_gap_s": null,
+  "layouts": {
+    "layout-1": {"a": null, "b": null, "c": null}
+  },
+  "reset_routes": {"layout-1": []},
+  "tag_camera": {
+    "camera_id": "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB2.0_CAM1_USB2.0_CAM1-video-index0",
+    "resolution": [640, 480],
+    "dictionary": "DICT_4X4_50",
+    "camera_matrix": null,
+    "distortion": null,
+    "max_reprojection_px": null,
+    "tag_agreement_mm": null,
+    "tag_agreement_deg": null,
+    "reference": {"id": null, "size_mm": null, "world_from_tag_mm": null},
+    "bodies": {
+      "a": [{"id": null, "size_mm": null, "tag_from_body_mm": null}],
+      "b": [{"id": null, "size_mm": null, "tag_from_body_mm": null}],
+      "c": [{"id": null, "size_mm": null, "tag_from_body_mm": null}],
+      "tcp": [{"id": null, "size_mm": null, "tag_from_body_mm": null}]
+    }
+  }
+}
