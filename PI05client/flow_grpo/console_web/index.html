@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>真机训练控制台 · SO-101</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#monitor" class="identity" aria-label="SO-101 真机训练控制台"><span class="logomark" aria-hidden="true"><i></i><i></i><i></i></span><b>SO-101</b><span class="identity-divider"></span><span>机器人实验台</span></a>
+      <nav aria-label="页面导航"><a href="#monitor">现场控制</a><a href="#records">回合记录</a><a href="#rubric">打分参考</a></nav>
+      <span id="connection" class="connection"><i></i>连接中</span>
+    </div>
+  </header>
+  <main>
+    <section id="monitor" aria-labelledby="title" class="heading">
+      <div><p class="eyebrow">π₀.₅ <span>/</span> FLOW-GRPO</p><h1 id="title">真机训练控制台</h1></div>
+      <div class="policy"><span>当前策略</span><code id="policy-version">读取中</code></div>
+    </section>
+    <div id="feedback" role="alert" class="feedback" hidden></div>
+    <ol class="steps" id="steps" aria-label="训练批次阶段">
+      <li>配置批次</li><li>人工复位</li><li>执行 rollout</li><li>终局打分</li><li>训练更新</li>
+    </ol>
+    <div class="workspace">
+      <div class="main-col">
+        <section class="card camera-card" aria-labelledby="camera-title">
+          <div class="card-head"><h2 id="camera-title">双相机观测</h2><span class="source" id="image-source">等待读取</span></div>
+          <div class="camera-grid">
+            <figure><figcaption><b>头相机</b><code>HEAD</code></figcaption><div class="screen"><div class="blank"><i></i><span>等待头相机画面</span></div><img id="head-view" alt="固定头相机画面" hidden></div></figure>
+            <figure><figcaption><b>腕相机</b><code>WRIST</code></figcaption><div class="screen"><div class="blank"><i></i><span>等待腕相机画面</span></div><img id="wrist-view" alt="腕相机画面" hidden></div></figure>
+          </div>
+          <div class="camera-foot"><span id="frame-note">采集开始后显示相机画面。</span><span><i class="frame-corner"></i> 640 × 480</span></div>
+        </section>
+        <section id="records" class="card" aria-labelledby="records-title">
+          <div class="card-head"><h2 id="records-title">本批回合记录</h2><span class="meter" id="batch-count">0 / —</span></div>
+          <div class="table-wrap"><table><thead><tr><th>比较组</th><th>回合</th><th>判分标签</th><th>奖励</th><th>状态</th></tr></thead><tbody id="records-body"></tbody></table></div>
+          <p id="records-empty" class="empty-line">已打分的回合将在这里列出。</p>
+        </section>
+        <section id="rubric" class="card" aria-labelledby="rubric-title">
+          <div class="card-head"><h2 id="rubric-title">搭塔打分参考</h2></div>
+          <p class="card-intro">以松爪、撤离后的稳定终局为准。分别检查底块与中块、中块与顶块的边缘，包括水平偏移和旋转。</p>
+          <div class="rubric-table"><table><thead><tr><th>终局</th><th>参考奖励</th></tr></thead><tbody>
+            <tr><td>平铺、倒塔，或夹爪仍支撑塔身</td><td>0</td></tr>
+            <tr><td>仅两层稳定</td><td>0.25 + 0.24 × q</td></tr>
+            <tr><td>三层稳定，两处均偏</td><td>1 + 0.49 × q</td></tr>
+            <tr><td>三层稳定，仅一处对齐</td><td>2 + 0.49 × q</td></tr>
+            <tr><td>三层稳定，两处均对齐</td><td>3 + 0.49 × q</td></tr>
+          </tbody></table></div>
+          <p class="rubric-note"><b>q</b> 是可选的目视对齐质量，取 0–1。同档内，边缘越吻合取值越高。遮挡、人工介入或无法判断时，标记为不可判分。</p>
+        </section>
+      </div>
+      <aside class="side-col" aria-label="批次与现场操作">
+        <section id="action-card" class="card action-card" aria-labelledby="action-heading">
+          <div class="card-head"><h2 id="action-heading">现场操作</h2><span class="stage-pill" id="stage-pill">连接中</span></div>
+          <div class="action-body">
+            <h3 id="stage-title" aria-live="polite">正在读取工位状态</h3>
+            <p id="stage-help" class="muted">控制服务就绪后可以配置批次。</p>
+            <p id="episode-position" class="episode-position" hidden></p>
+            <p id="pose-feedback" class="pose-feedback" role="status" hidden></p>
+            <form id="config-form" hidden>
+              <div class="field-pair">
+                <label>每组 rollout 数<input name="group_size" required type="number" min="2" max="64" step="1" value="8"><small>同一起始状态的回合数</small></label>
+                <label>Rollout batch<input name="rollout_batch_size" required type="number" min="2" max="256" step="1" value="32"><small>更新前收集的总回合数</small></label>
+              </div>
+              <fieldset class="layout-config">
+                <legend>各组起始状态</legend>
+                <p class="field-help">按组号依次采集。每组首次记录从臂姿态和夹爪开合，组内可一键回位。方块由你摆放。</p>
+                <div id="layout-inputs" class="layout-inputs"></div>
+              </fieldset>
+              <div class="field-pair">
+                <label>训练 mini-batch<input name="train_minibatch_size" required type="number" min="1" max="256" step="1" value="8"><small>每个梯度步的回合数</small></label>
+                <label>训练轮次（epochs）<input name="train_epochs" required type="number" min="1" step="1" value="3"><small>同批数据的训练遍数</small></label>
+              </div>
+              <p class="batch-estimate" id="batch-estimate" aria-live="polite"></p>
+              <button class="primary" data-command="configure" type="submit">创建训练批次<span aria-hidden="true">→</span></button>
+            </form>
+            <form id="score-form" hidden>
+              <label>终局标签<select name="label"><option value="">仅填写分数</option><option value="flat">平铺或倒塔</option><option value="held">夹爪未撤离</option><option value="two">仅两层稳定</option><option value="none">三层，两处均偏</option><option value="lower">三层，仅下方对齐</option><option value="upper">三层，仅上方对齐</option><option value="both">三层，两处均对齐</option><option value="invalid">不可判分／人工介入</option></select></label>
+              <div id="score-values">
+                <div class="field-pair">
+                  <label>提交奖励<input name="reward" type="number" step="any" inputmode="decimal" placeholder="手动输入" required></label>
+                  <label>对齐质量 q<input name="quality" type="number" min="0" max="1" step="any" inputmode="decimal" placeholder="可选"></label>
+                </div>
+                <button class="suggest" id="apply-reference" type="button" disabled>使用参考分</button>
+              </div>
+              <p class="field-help" id="invalid-help" hidden>系统会归档本次证据，保留已提交的有效回合。请再次复位，重采当前回合。</p>
+              <label>备注 <small class="inline">可选</small><textarea name="note" rows="2" maxlength="1000" placeholder="例如：顶块向右偏"></textarea></label>
+              <button class="primary" data-command="score" type="submit">提交人工评分<span aria-hidden="true">→</span></button>
+            </form>
+            <div class="commands" id="commands"></div>
+            <div class="phase-feedback" id="request-feedback" aria-live="polite" hidden></div>
+            <div id="run-settings" class="run-settings" hidden></div>
+          </div>
+        </section>
+        <section class="card" aria-labelledby="update-heading">
+          <div class="card-head"><h2 id="update-heading">训练与存储</h2></div>
+          <div class="training-body">
+            <dl id="learner-metrics" class="metrics"></dl>
+            <p id="training-note" class="subtle"></p>
+            <div id="archive-detail" hidden><span class="field-caption" id="archive-caption">AutoDL 归档</span><code id="archive-path" class="archive-path"></code></div>
+            <div id="dataset-detail" hidden><span class="field-caption">AutoDL 完整数据集目录</span><code id="dataset-path" class="archive-path"></code></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

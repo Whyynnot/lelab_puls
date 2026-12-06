@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import operator_config
 import signal
 import subprocess
 import sys
@@ -21,15 +22,34 @@ from uuid import uuid4
 
 import cv2
 import numpy as np
+if __package__:
+    from . import rtc_wire
+else:
+    import rtc_wire
 
 
 TASK = "pick up the blocks and put them on the top of each other"
-FOLLOWER = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E112959-if00"
+FOLLOWER = operator_config.follower
 INITIAL = np.array([-6.9, -103.9, 96.7, 74.4, -2.1, 0.67], dtype=np.float32)
 
 
 class TransportError(RuntimeError):
     pass
+
+
+class TransportUnavailable(TransportError):
+    """No conclusive application response, so the exact request may be retried."""
+
+
+_packed_samplers = set()
+
+
+def set_sample_wire(url, media_type):
+    url = url.rstrip("/")
+    if media_type == rtc_wire.CONTENT_TYPE:
+        _packed_samplers.add(url)
+    else:
+        _packed_samplers.discard(url)
 
 
 def utc():
@@ -46,21 +66,40 @@ def dump(path, payload):
 
 
 def rpc(url, route, body=None, timeout=60):
-    data = None if body is None else json.dumps(body, allow_nan=False).encode()
+    endpoint = url.rstrip("/")
+    packed = (route in ("/sample_chunk", "/probe") and endpoint in _packed_samplers
+              and isinstance(body, dict) and body.get("execution_mode") == "rtc_guided")
+    if packed:
+        data = rtc_wire.pack_request(body, route)
+    else:
+        data = None if body is None else json.dumps(body, allow_nan=False).encode()
     for attempt in range(3):
-        req = request.Request(url.rstrip("/") + route, data=data,
-                              headers={"Content-Type": "application/json"})
+        req = request.Request(endpoint + route, data=data,
+                              headers={"Content-Type": rtc_wire.CONTENT_TYPE if packed else "application/json"})
         try:
             with request.urlopen(req, timeout=timeout) as response:
-                payload = json.load(response)
+                if response.headers.get_content_type() == rtc_wire.CONTENT_TYPE:
+                    payload = rtc_wire.unpack_reply(response.read(rtc_wire.MAX_BYTES + 1))
+                else:
+                    payload = json.load(response)
+                server_timing = response.headers.get("Server-Timing") if route == "/sample_chunk" else None
             if not isinstance(payload, dict):
                 raise ValueError("Expected JSON object")
+            if route == "/health":
+                set_sample_wire(endpoint, payload.get("rtc_wire"))
+            if server_timing:
+                payload["_server_timing"] = server_timing
             return payload
         except error.HTTPError as exc:
             detail = exc.read(1024).decode(errors="replace")
-            if exc.code not in (502, 503, 504) or attempt == 2:
+            if exc.code not in (502, 503, 504):
                 raise TransportError(f"{route} HTTP {exc.code}: {detail}") from exc
-        except (OSError, ValueError, HTTPException) as exc:
+            if attempt == 2:
+                raise TransportUnavailable(f"{route} HTTP {exc.code}: {detail}") from exc
+        except (OSError, HTTPException) as exc:
+            if attempt == 2:
+                raise TransportUnavailable(f"{route} failed: {exc}") from exc
+        except ValueError as exc:
             if attempt == 2:
                 raise TransportError(f"{route} failed: {exc}") from exc
         time.sleep(0.25 * (attempt + 1))
@@ -75,7 +114,7 @@ def vec(values):
 
 def jpeg(rgb):
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    ok, buffer = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    ok, buffer = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85, cv2.IMWRITE_JPEG_OPTIMIZE, 1])
     if not ok:
         raise RuntimeError("JPEG encoding failed")
     return base64.b64encode(buffer).decode("ascii")
@@ -90,7 +129,7 @@ class SyntheticRig:
                       for i, role in enumerate(("head", "wrist"))}
 
     def capture(self):
-        return {**self.views, "state": self.state.copy(), "timestamp": time.time()}
+        return {**self.views, "state": self.state.copy(), "timestamp": time.time(), "monotonic_ns": time.monotonic_ns()}
 
     def measured(self):
         return self.state.copy()
@@ -129,7 +168,7 @@ class HardwareRig:
         hw = self.hw
         port = self.args.port
         if Path(port).resolve(strict=True) != Path(FOLLOWER).resolve(strict=True):
-            raise ValueError("The approved follower serial is 5B8E112959")
+            raise ValueError("Follower port differs from the configured device")
         hw.install_lerobot_camera_defaults()
         cameras = hw.profiles()
         devices = [port] + [cameras[role]["device"] for role in ("head", "wrist")]
@@ -147,7 +186,8 @@ class HardwareRig:
         self.robot = hw.SO101Follower(hw.SO101FollowerConfig(
             id=self.args.calibration_id, port=port, use_degrees=True,
             disable_torque_on_disconnect=True,
-            max_relative_target=self.args.max_step, cameras=configs))
+            max_relative_target=None if getattr(self.args, "rtc_guided", False) else self.args.max_step,
+            cameras=configs))
         def close_camera(camera):
             if camera.is_connected:
                 camera.disconnect()
@@ -159,6 +199,17 @@ class HardwareRig:
         for camera in self.robot.cameras.values():
             camera.connect()
         hw.configure_and_hold(self.robot)
+        if getattr(self.args, "rtc_guided", False):
+            # Bus DEGREES = 360 * (ticks - midpoint) / (encoder resolution - 1).
+            # Preserve the endpoints of the installed, verified follower calibration.
+            half_ranges = []
+            for joint in hw.JOINTS[:-1]:
+                name = joint.removesuffix(".pos")
+                cal = self.robot.bus.calibration[name]
+                ticks = self.robot.bus.resolution(self.robot.bus.motors[name].model) - 1
+                half_ranges.append((cal.range_max - cal.range_min) * 180 / ticks)
+            self.target_low = np.array([-v for v in half_ranges] + [0.0])
+            self.target_high = np.array(half_ranges + [100.0])
 
     def capture_head(self):
         camera = self.robot.cameras["head"]
@@ -173,7 +224,7 @@ class HardwareRig:
     def capture(self):
         frame = self.robot.get_observation()
         return {"state": vec(self.hw.state_vector(frame)), "head": frame["head"],
-                "wrist": frame["wrist"], "timestamp": time.time()}
+                "wrist": frame["wrist"], "timestamp": time.time(), "monotonic_ns": time.monotonic_ns()}
 
     def measured(self):
         values = self.robot.bus.sync_read("Present_Position", num_retry=2)
@@ -202,6 +253,12 @@ def views(hw, observation):
 
 def play(args, hw, rig, report, folder):
     """Network/tensor retry ends before motor I/O. A physical command has no retry."""
+    if getattr(args, "rtc_guided", False):
+        if __package__:
+            from .rtc_rollout import play_rtc
+        else:
+            from rtc_rollout import play_rtc
+        return play_rtc(args, hw, rig, report, folder, rpc=rpc, jpeg=jpeg, views=views, camera_video=camera_video)
     with (folder / "commands.jsonl").open("x", buffering=1) as journal, camera_video(folder / "views.avi") as video:
         captured = rig.capture()
         pair = views(hw, captured)
@@ -211,6 +268,8 @@ def play(args, hw, rig, report, folder):
             chunk_id = str(uuid4())
             query = {k: report[k] for k in ("group_id", "episode_id", "layout_id", "task",
                                             "source", "policy_version")}
+            query.update({k: report[k] for k in ("group_size", "rollout_batch_size", "train_minibatch_size", "train_epochs")
+                          if k in report})
             query.update(chunk_id=chunk_id, state=vec(captured["state"]).tolist(),
                            sampling_mode=report["sampling_mode"], head_jpeg=jpeg(pair[0]), wrist_jpeg=jpeg(pair[1]))
             response = rpc(args.url, "/sample_chunk", query, args.timeout)
@@ -282,8 +341,18 @@ def run_group(args, hw, rig, station, policy_version):
             report["initial_layout"] = reset
             if not reset.get("verified"):
                 raise RuntimeError(f"Layout reset did not pass verification: {reset}")
-            play(args, hw, rig, report, folder)
-            metrics = station.score(args.layout)
+            with ExitStack() as episode_hardware:
+                if args.manual_reset:
+                    rig.connect(episode_hardware)
+                play(args, hw, rig, report, folder)
+                if args.manual_reset:
+                    report["terminal_observation"] = station.capture_evidence(folder)
+                    dump(folder / "terminal_observation.json", report["terminal_observation"])
+                if not args.operator_score:
+                    metrics = station.score(args.layout)
+            if args.operator_score:
+                print(f"回合末端图像：{folder}", flush=True)
+                metrics = station.operator_score(args.layout, report["terminal_observation"])
             report["metrics"] = metrics
             if not metrics.get("valid") or not math.isfinite(float(metrics["reward"])):
                 raise RuntimeError(f"Unusable scoring observation: {metrics}")
@@ -318,6 +387,10 @@ def collect_and_update(args, hw, rig, station):
     health = rpc(args.url, "/health", timeout=args.timeout)
     if (health.get("source"), health.get("sampling_mode")) != (source,mode):
         raise SystemExit("Sampler source or mode differs from requested rollout")
+    if getattr(args, "rtc_guided", False):
+        caps = health.get("rtc_guided") or {}
+        if (caps.get("fps"), caps.get("horizon"), caps.get("prediction_steps")) != (30, 25, 50):
+            raise SystemExit("This sampler does not advertise the native 30 Hz / 25 horizon / 50-step RTC contract")
     policy_version = health.get("policy_version")
     if not isinstance(policy_version, str) or not policy_version:
         raise SystemExit("Missing active policy_version in sampler health response")
@@ -326,7 +399,8 @@ def collect_and_update(args, hw, rig, station):
             lockdir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
             lock = resources.enter_context((lockdir / f"so101-flow-{os.getuid()}.lock").open("a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            rig.connect(resources)
+            if not args.manual_reset:
+                rig.connect(resources)
         group = run_group(args, hw, rig, station, policy_version)
     if args.update_after_group:
         update = dict(update_id=str(uuid4()), groups=[group.name], policy_version=policy_version,
@@ -354,17 +428,32 @@ def main():
     p.add_argument("--groups",type=int,default=1,help="Number of complete four-episode groups to collect")
     p.add_argument("--evaluation", action="store_true", help="Run held-out evaluation with the ODE sampler")
     p.add_argument("--update-after-group", action="store_true", help="Train and activate one adapter after four completed rollouts")
-    p.add_argument("--steps", type=int, default=300)
-    p.add_argument("--seconds", type=float, default=60)
-    p.add_argument("--horizon", type=int, default=10)
-    p.add_argument("--max-step", type=float, default=2)
+    p.add_argument("--rtc-guided", action="store_true", help="Use native 30 Hz guided queue playback (refill 25, max step 10)")
+    p.add_argument("--steps", type=int, help="Maximum control ticks for RTC, or number of actions for synchronous play")
+    p.add_argument("--seconds", type=float)
+    p.add_argument("--horizon", type=int)
+    p.add_argument("--max-step", type=float)
     p.add_argument("--timeout", type=float, default=90)
     p.add_argument("--port", default=FOLLOWER)
-    p.add_argument("--calibration-id", default="so101-5B8E112959")
+    p.add_argument("--calibration-id", default=operator_config.calibration)
     p.add_argument("--station-profile", type=Path)
+    p.add_argument("--manual-reset", action="store_true",
+                   help="Confirm each layout at the terminal with follower torque released")
+    p.add_argument("--operator-score", action="store_true",
+                   help="Explicitly grade terminal evidence using categorical labels during manual-reset training")
     p.add_argument("--station-adapter", default="station_adapter",
                    help="Site module exporting make_adapter(hardware_rig); default uses calibrated reset routes")
     args = p.parse_args()
+    for name, default in (("steps", 9000 if args.rtc_guided else 300), ("seconds", 300 if args.rtc_guided else 60),
+                          ("horizon", 25 if args.rtc_guided else 10), ("max_step", 10 if args.rtc_guided else 2)):
+        if getattr(args, name) is None:
+            setattr(args, name, default)
+    if args.rtc_guided and (args.horizon != 25 or args.max_step != 10):
+        p.error("--rtc-guided follows the native refill horizon 25 and maximum step 10")
+    if args.manual_reset and not args.hardware:
+        p.error("--manual-reset requires --hardware")
+    if args.operator_score and (not args.manual_reset or args.evaluation):
+        p.error("--operator-score requires --hardware --manual-reset training")
     if args.evaluation and args.update_after_group:
         p.error("held-out evaluation cannot request an update")
     if args.probe:
@@ -380,10 +469,9 @@ def main():
     if not (args.groups > 0 and 0 < args.steps <= 108000 and 0 < args.seconds <= 3600 and 1 <= args.horizon <= 50
             and 0 < args.max_step <= 10 and 0 < args.timeout <= 300):
         p.error("Invalid steps, seconds, horizon, max-step, or timeout")
-    if args.hardware and (not args.station_profile or not args.station_profile.is_file() or not args.station_adapter):
-        p.error("Hardware requires a verified --station-profile and installed --station-adapter")
+    if args.hardware and not args.operator_score and (not args.station_profile or not args.station_profile.is_file()):
+        p.error("Camera-scored hardware requires a calibrated --station-profile")
     roots = ([args.client_root] if args.client_root else []) + list(Path(__file__).resolve().parents)
-    roots += [Path.home() / "vla" / "lelab_puls-hwx"]
     candidates = [p for root in roots for p in (root, root / "PI05client")]
     client_root = next((p for p in candidates if (p / "run_hardware_grasp.py").is_file()), None)
     if client_root is None:
@@ -392,9 +480,13 @@ def main():
     import run_hardware_grasp as hw
     hw.torch.set_num_threads(1)
     if args.hardware:
-        from station import open_station
         rig = HardwareRig(hw, args)
-        station = open_station(args.station_profile, importlib.import_module(args.station_adapter).make_adapter(rig))
+        if args.manual_reset:
+            from manual_station import ManualStation
+            station = ManualStation(rig, None if args.operator_score else args.station_profile)
+        else:
+            from station import open_station
+            station = open_station(args.station_profile, importlib.import_module(args.station_adapter).make_adapter(rig))
     else:
         rig = SyntheticRig(hw)
         station = SyntheticStation(rig)

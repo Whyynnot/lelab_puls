@@ -5,6 +5,7 @@
   "edge_mm": null,
   "contact_tolerance_mm": null,
   "support_offset_mm": null,
+  "alignment_tolerance_mm": null,
   "tilt_deg": null,
   "motion_mm": null,
   "motion_deg": null,

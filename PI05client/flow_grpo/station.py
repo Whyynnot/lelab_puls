@@ -38,6 +38,11 @@ def angle_deg(rotation):
     return float(np.degrees(np.arccos(np.clip((np.trace(rotation) - 1) / 2, -1, 1))))
 
 
+def alignment_tolerance(p):
+    # Profiles commissioned before edge alignment was measured lack this field.
+    return p.get("alignment_tolerance_mm", p["support_offset_mm"] / 2)
+
+
 def validate_profile(p, layout_id):
     if p["commissioned"] is not True or not isinstance(p["calibration_id"], str) or not p["calibration_id"].strip():
         raise ValueError("A commissioned world calibration is required")
@@ -53,6 +58,10 @@ def validate_profile(p, layout_id):
                 "motion_deg", "withdraw_mm", "layout_tolerance_mm", "window_s", "max_gap_s"):
         if not math.isfinite(p[key]) or p[key] <= 0:
             raise ValueError(f"Expected positive finite {key}")
+    tolerance = alignment_tolerance(p)
+    if (isinstance(tolerance, bool) or not isinstance(tolerance, (int, float))
+            or not 0 < tolerance < p["support_offset_mm"]):
+        raise ValueError("alignment_tolerance_mm must be positive and below support_offset_mm")
     if (type(p["min_frames"]) is not int or p["min_frames"] < 2 or p["max_gap_s"] > p["window_s"]
             or p["contact_tolerance_mm"] >= p["edge_mm"] / 2 or p["support_offset_mm"] >= p["edge_mm"] / 2
             or p["tilt_deg"] >= 45 or p["motion_deg"] >= 90 or not 0 <= p["open_min"] <= 100):
@@ -110,6 +119,40 @@ def validated_window(frames, p):
     return frames
 
 
+def face_corners_xy(pose, half_edge, top):
+    """World XY corners in counterclockwise order, for any resting cube face."""
+    rotation = pose[:3, :3]
+    vertical = int(np.argmax(np.abs(rotation[2])))
+    upward = rotation[:, vertical] * np.sign(rotation[2, vertical])
+    face_center = pose[:2, 3] + (half_edge if top else -half_edge) * upward[:2]
+    basis = np.delete(rotation[:2, :], vertical, axis=1)
+    signs = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+    corners = face_center + half_edge * (signs @ basis.T)
+    return corners if np.linalg.det(basis) > 0 else corners[::-1]
+
+
+def supported_interface(frames, lower, upper, p):
+    poses = [(f["blocks"][lower], f["blocks"][upper]) for f in frames]
+    delta = np.array([b[:3, 3] - a[:3, 3] for a, b in poses])
+    radial = float(np.max(np.linalg.norm(delta[:, :2], axis=1)))
+    edge = p["edge_mm"]
+    if radial > p["support_offset_mm"] or np.max(np.abs(delta[:, 2] - edge)) > p["contact_tolerance_mm"]:
+        return None
+
+    # Match entire square faces one-to-one. A 90° turn just changes the first
+    # corner. A shifted or twisted face displaces at least one matched corner.
+    error = 0.0
+    for a, b in poses:
+        beneath = face_corners_xy(a, edge / 2, top=True)
+        above = face_corners_xy(b, edge / 2, top=False)
+        per_frame = min(np.max(np.linalg.norm(beneath - np.roll(above, shift, axis=0), axis=1))
+                        for shift in range(4))
+        error = max(error, float(per_frame))
+    tolerance = alignment_tolerance(p)
+    return dict(lower=lower, upper=upper, center_offset_mm=radial, alignment_error_mm=error,
+                aligned=error <= tolerance, quality=tolerance / (tolerance + error))
+
+
 def evaluate_frames(frames, p, layout_id, *, reset=False):
     """Score a recorded or live window. Unobservable windows have no reward."""
     fail = {"verified": False} if reset else {"valid": False, "success": False, "reward": None}
@@ -129,29 +172,37 @@ def evaluate_frames(frames, p, layout_id, *, reset=False):
         return {"verified": bool(ok), "max_position_error_mm": errors,
                 "reason": "layout verified" if ok else "layout, release, or stability tolerance exceeded"}
     result = {"valid": True, "success": False, "reward": 0.0, "stable_layers": 0,
-              "block_order": [], "offsets_mm": [], "released": clear}
+              "block_order": [], "offsets_mm": [], "released": clear, "tier": 0,
+              "aligned_interfaces": 0, "interfaces": [], "reward_scheme": "tower_alignment_v1",
+              "alignment_tolerance_mm": alignment_tolerance(p)}
     if not clear:
         return result
+    stationary = [name for name in ids if stable(frames, [name], p)]
+    grounded = {name for name in stationary if all(
+        abs(f["blocks"][name][2, 3] - p["edge_mm"] / 2) <= p["contact_tolerance_mm"] for f in frames)}
+    links = {(a, b): supported_interface(frames, a, b, p) for a, b in itertools.permutations(stationary, 2)}
     for length in (3, 2, 1):
         candidates = []
-        for order in itertools.permutations(ids, length):
-            if any(abs(f["blocks"][order[0]][2, 3] - p["edge_mm"]/2) > p["contact_tolerance_mm"] for f in frames):
+        for order in itertools.permutations(stationary, length):
+            if order[0] not in grounded:
                 continue
-            offsets = []
-            for lower, upper in zip(order, order[1:]):
-                delta = np.array([f["blocks"][upper][:3, 3] - f["blocks"][lower][:3, 3] for f in frames])
-                radial = float(np.max(np.linalg.norm(delta[:, :2], axis=1)))
-                if radial > p["support_offset_mm"] or np.max(np.abs(delta[:, 2] - p["edge_mm"])) > p["contact_tolerance_mm"]:
-                    break
-                offsets.append(radial)
-            if len(offsets) != length - 1 or not stable(frames, order, p):
+            interfaces = [links[pair] for pair in zip(order, order[1:])]
+            if any(link is None for link in interfaces):
                 continue
-            quality = 1 - float(np.mean(offsets)) / p["support_offset_mm"] if offsets else 0
-            candidates.append((length - 1 + 0.25 * quality, order, offsets))
+            aligned = sum(link["aligned"] for link in interfaces)
+            tier = 1 + aligned if length == 3 else 0
+            if length == 3:
+                reward = tier + 0.49 * sum(link["quality"] for link in interfaces) / 2
+            elif length == 2:
+                reward = 0.25 + 0.24 * interfaces[0]["quality"]
+            else:
+                reward = 0.0
+            candidates.append((reward, tier, aligned, order, interfaces))
         if candidates:
-            reward, order, offsets = max(candidates, key=lambda c: c[0])
+            reward, tier, aligned, order, interfaces = max(candidates, key=lambda c: c[0])
             result.update(reward=reward, stable_layers=length, success=(length == 3),
-                          block_order=list(order), offsets_mm=offsets)
+                          block_order=list(order), offsets_mm=[link["center_offset_mm"] for link in interfaces],
+                          tier=tier, aligned_interfaces=aligned, interfaces=interfaces)
             break
     return result
 

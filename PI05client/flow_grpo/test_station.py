@@ -17,6 +17,7 @@ except ImportError:
 
 P = dict(commissioned=True, calibration_id="test-fixture", block_ids=["a", "b", "c"],
          edge_mm=30, contact_tolerance_mm=1.5, support_offset_mm=8, tilt_deg=10,
+         alignment_tolerance_mm=3,
          motion_mm=1, motion_deg=2, withdraw_mm=20, layout_tolerance_mm=2,
          open_min=85, min_frames=3, window_s=0.4, max_gap_s=0.25,
          layouts={"L": {"a": [0, 0, 15], "b": [60, 0, 15], "c": [0, 60, 15]}})
@@ -37,6 +38,73 @@ def score(fs):
 
 
 class StationTests(unittest.TestCase):
+    def test_tower_reward_tiers_for_both_interfaces(self):
+        two_layers = score(frames([[0, 0, 15], [0, 0, 45], [60, 0, 15]]))
+        self.assertFalse(two_layers["success"])
+        self.assertEqual((two_layers["tier"], two_layers["stable_layers"]), (0, 2))
+        rewards = {}
+        for middle_x, top_x, aligned in [(6, 12, (False, False)), (0, 6, (True, False)),
+                                          (6, 6, (False, True)), (0, 0, (True, True))]:
+            with self.subTest(aligned=aligned):
+                # Put the top block first in the input to check physical interface ordering.
+                tower = score(frames([[top_x, 0, 75], [0, 0, 15], [middle_x, 0, 45]]))
+                self.assertTrue(tower["success"])
+                self.assertEqual(tower["stable_layers"], 3)
+                self.assertEqual(tower["tier"], 1 + sum(aligned))
+                self.assertEqual(tower["aligned_interfaces"], sum(aligned))
+                self.assertEqual([(i["lower"], i["upper"]) for i in tower["interfaces"]], [("b", "c"), ("c", "a")])
+                self.assertEqual(tuple(i["aligned"] for i in tower["interfaces"]), aligned)
+                rewards[aligned] = tower["reward"]
+        self.assertLess(two_layers["reward"], rewards[False, False])
+        for one_aligned in [(True, False), (False, True)]:
+            self.assertLess(rewards[False, False], rewards[one_aligned])
+            self.assertLess(rewards[one_aligned], rewards[True, True])
+        almost = score(frames([[0, 0, 15], [1, 0, 45], [2, 0, 75]]))
+        self.assertEqual(almost["tier"], 3)
+        self.assertLess(almost["reward"], rewards[True, True])
+
+    def test_square_edge_alignment_under_yaw(self):
+        results = {}
+        for degrees in (0, 45, 90):
+            fs = frames([[0, 0, 15], [0, 0, 45], [0, 0, 75]])
+            angle = np.radians(degrees)
+            cos, sin = np.cos(angle), np.sin(angle)
+            for frame in fs:
+                frame["blocks"]["c"][:2, :2] = [[cos, -sin], [sin, cos]]
+            results[degrees] = score(fs)
+        for degrees in (0, 90):
+            self.assertEqual(results[degrees]["tier"], 3)
+            self.assertAlmostEqual(results[degrees]["interfaces"][1]["alignment_error_mm"], 0)
+        self.assertAlmostEqual(results[0]["reward"], results[90]["reward"])
+        rotated = results[45]
+        self.assertTrue(rotated["success"])
+        self.assertEqual(rotated["tier"], 2)
+        self.assertEqual(rotated["interfaces"][1]["center_offset_mm"], 0)
+        self.assertGreater(rotated["interfaces"][1]["alignment_error_mm"], P["alignment_tolerance_mm"])
+        self.assertLess(rotated["reward"], results[0]["reward"])
+
+    def test_alignment_uses_worst_frame_of_stable_window(self):
+        fs = frames([[0, 0, 15], [0, 0, 45], [2.8, 0, 75]])
+        self.assertEqual(score(fs)["tier"], 3)
+        fs[1]["blocks"]["c"][0, 3] = 3.4  # Stable movement, but briefly across the alignment threshold.
+        tower = score(fs)
+        self.assertTrue(tower["success"])
+        self.assertEqual(tower["tier"], 2)
+        self.assertAlmostEqual(tower["interfaces"][1]["alignment_error_mm"], 3.4)
+        self.assertFalse(tower["interfaces"][1]["aligned"])
+
+    def test_alignment_tolerance_on_legacy_and_unmeasured_profiles(self):
+        fs = frames([[0, 0, 15], [0, 0, 45], [3.5, 0, 75]])
+        legacy = P.copy()
+        del legacy["alignment_tolerance_mm"]
+        self.assertEqual(evaluate_frames(fs, legacy, "L")["tier"], 3)
+        self.assertEqual(score(fs)["tier"], 2)
+        for value in (None, 0, P["support_offset_mm"]):
+            with self.subTest(alignment_tolerance_mm=value):
+                result = evaluate_frames(fs, dict(P, alignment_tolerance_mm=value), "L")
+                self.assertFalse(result["valid"])
+                self.assertIsNone(result["reward"])
+
     def test_complete_order_and_offsets(self):
         aligned = score(frames([[0, 0, 75], [0, 0, 15], [0, 0, 45]]))
         skew = score(frames([[5, 0, 75], [0, 0, 15], [3, 0, 45]]))
@@ -55,7 +123,8 @@ class StationTests(unittest.TestCase):
     def test_held_or_nearby_gripper(self):
         fs = frames([[0, 0, 15], [0, 0, 45], [0, 0, 75]])
         fs[-1]["gripper_pos"] = 70
-        self.assertEqual(score(fs)["reward"], 0)
+        held = score(fs)
+        self.assertEqual((held["reward"], held["tier"], held["success"]), (0, 0, False))
         fs[-1].update(gripper_pos=90, tcp_mm=[0, 0, 105])
         self.assertFalse(score(fs)["released"])
 
@@ -69,9 +138,11 @@ class StationTests(unittest.TestCase):
         self.assertEqual(score(fs)["stable_layers"], 2)
 
     def test_occlusion_or_stale_frames_not_rewarded(self):
-        fs = frames(P["layouts"]["L"].values())
+        fs = frames([[0, 0, 15], [0, 0, 45], [0, 0, 75]])
         fs[1]["blocks"].pop("b")
-        self.assertIsNone(score(fs)["reward"])
+        occluded = score(fs)
+        self.assertFalse(occluded["valid"] or occluded["success"])
+        self.assertIsNone(occluded["reward"])
         fs = frames(P["layouts"]["L"].values())
         fs[1]["timestamp"] = fs[0]["timestamp"]
         self.assertFalse(score(fs)["valid"])
@@ -79,6 +150,9 @@ class StationTests(unittest.TestCase):
     def test_reset_pose_verification(self):
         fs = frames(P["layouts"]["L"].values())
         self.assertTrue(evaluate_frames(fs, P, "L", reset=True)["verified"])
+        tower = frames([[0, 0, 15], [0, 0, 45], [0, 0, 75]])
+        self.assertTrue(score(tower)["success"])
+        self.assertFalse(evaluate_frames(tower, P, "L", reset=True)["verified"])
         fs[-1]["blocks"]["a"][1, 3] = 3
         self.assertFalse(evaluate_frames(fs, P, "L", reset=True)["verified"])
 

@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import operator_config
 import subprocess
 import sys
 import tempfile
@@ -17,14 +18,13 @@ import time
 import cv2
 import numpy as np
 
-FOLLOWER = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E112959-if00"
+FOLLOWER = operator_config.follower
 TASK = "pick up the blocks and put them on the top of each other"
 ROLES = ("head", "wrist")
 
 
 def open_client(args):
     roots = ([args.client_root] if args.client_root else []) + list(Path(__file__).resolve().parents)
-    roots.append(Path.home() / "vla" / "lelab_puls-hwx")
     for root in roots:
         for folder in (root, root / "PI05client"):
             if (folder / "run_hardware_grasp.py").is_file():
@@ -32,14 +32,14 @@ def open_client(args):
                 import run_hardware_grasp as hw
                 hw.torch.set_num_threads(1)
                 return hw
-    raise ValueError("Provide --client-root pointing at hwx or its PI05client directory")
+    raise ValueError("Provide --client-root pointing to the repository or its PI05client directory")
 
 
 def connect_readonly(args, hw, stack):
     from lelab_camera_config_20261114.restore_cameras import parse_controls, run, verify_controls
     profiles = hw.profiles()
     if Path(args.port).resolve(strict=True) != Path(FOLLOWER).resolve(strict=True):
-        raise ValueError("Follower device identity does not match serial 5B8E112959")
+        raise ValueError("Follower device identity does not match the configured follower")
     lockdir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
     lock = stack.enter_context((lockdir / f"so101-flow-{os.getuid()}.lock").open("a"))
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -155,7 +155,7 @@ def main():
     p.add_argument("--frames", type=int, default=1)
     p.add_argument("--client-root", type=Path)
     p.add_argument("--port", default=FOLLOWER)
-    p.add_argument("--calibration-id", default="so101-5B8E112959")
+    p.add_argument("--calibration-id", default=operator_config.calibration)
     p.add_argument("--task", default=TASK)
     p.add_argument("--max-age-ms", type=float, default=500)
     p.add_argument("--max-skew-ms", type=float, default=100)

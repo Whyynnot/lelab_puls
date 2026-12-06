@@ -65,6 +65,43 @@ def stats(values):
             "p95": data[math.ceil(0.95 * len(data)) - 1]}
 
 
+def alignment_audit(metrics):
+    tolerance = metrics.get("alignment_tolerance_mm")
+    if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("invalid alignment tolerance")
+    interfaces = metrics.get("interfaces")
+    offsets = metrics["offsets_mm"]
+    if not isinstance(interfaces, list) or len(interfaces) != len(offsets):
+        raise ValueError("interface count differs from the stable layer count")
+    order, errors, aligned = [], [], 0
+    for link, offset in zip(interfaces, offsets):
+        if not isinstance(link, dict):
+            raise ValueError("invalid interface record")
+        lower, upper = link.get("lower"), link.get("upper")
+        if (not all(isinstance(x, str) and x for x in (lower, upper))
+                or (order and lower != order[-1]) or upper == lower or upper in order):
+            raise ValueError("interfaces do not describe consecutive distinct blocks")
+        if not order:
+            order.append(lower)
+        order.append(upper)
+        values = [link.get(k) for k in ("center_offset_mm", "alignment_error_mm", "quality")]
+        if any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in values):
+            raise ValueError("invalid interface measurement")
+        center, error, quality = values
+        if (center != offset or quality > 1 or type(link.get("aligned")) is not bool
+                or link["aligned"] != (error <= tolerance)):
+            raise ValueError("inconsistent interface offset, quality or alignment flag")
+        errors.append(error)
+        aligned += int(link["aligned"])
+    if order and "block_order" in metrics and order != metrics["block_order"]:
+        raise ValueError("interface order differs from recorded block order")
+    tier = metrics.get("tier")
+    if (type(metrics.get("aligned_interfaces")) is not int or metrics["aligned_interfaces"] != aligned
+            or type(tier) is not int or tier != (1 + aligned if metrics["success"] else 0)):
+        raise ValueError("alignment count or tier differs from the observed interfaces")
+    return tier, errors
+
+
 def inspect(path, report):
     entry = dict(status=report["status"], initial=None, final=None, invalid=None, action_frames=0)
     for phase in ("initial", "final"):
@@ -96,6 +133,12 @@ def inspect(path, report):
             or type(report.get("reward")) not in (int, float) or not math.isfinite(report["reward"])):
         entry["invalid"] = "invalid_score"
         return entry
+    if m.get("reward_scheme") == "tower_alignment_v1":
+        try:
+            entry["tier"], entry["alignment_errors"] = alignment_audit(m)
+        except ValueError as exc:
+            entry.update(invalid="invalid_score", detail=str(exc))
+            return entry
     try:
         seconds = elapsed(report)
     except (KeyError, ValueError, TypeError, AttributeError):
@@ -114,14 +157,19 @@ def summarize(entries):
     valid = [e for e in entries if e["invalid"] is None]
     independent = [e for e in valid if not e["intervened"]]
     wins = sum(e["success"] for e in independent)
+    tiers = Counter(e.get("tier", "unknown") for e in independent)
+    errors = [e["alignment_errors"] for e in independent if "alignment_errors" in e]
     resets = [e[key] for e in entries for key in ("initial", "final") if e[key] is not None]
     return dict(attempts=len(entries), valid=len(valid), intervened_valid=len(valid)-len(independent),
                 status=dict(Counter(e["status"] for e in entries)),
                 invalid_by_reason=dict(Counter(e["invalid"] for e in entries if e["invalid"])),
                 unassisted_success_per_evaluable=ratio(wins, len(valid)),
                 unassisted_success_per_attempt=ratio(wins, len(entries)),
+                unassisted_tier_counts={str(t): tiers[t] for t in (0, 1, 2, 3, "unknown")},
                 bottom_middle_offset_mm=stats([e["offsets"][0] for e in independent if len(e["offsets"]) >= 1]),
                 middle_top_offset_mm=stats([e["offsets"][1] for e in independent if len(e["offsets"]) == 2]),
+                bottom_middle_alignment_error_mm=stats([x[0] for x in errors if x]),
+                middle_top_alignment_error_mm=stats([x[1] for x in errors if len(x) == 2]),
                 reset_verified_per_observed_result=ratio(sum(resets), len(resets)),
                 missing_initial_reset_result=sum(e["initial"] is None for e in entries),
                 elapsed_valid_s=stats([e["seconds"] for e in valid]),
