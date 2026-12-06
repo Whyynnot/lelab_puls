@@ -1,5 +1,7 @@
 # SO-101 搭塔工位标定与复位
 
+实测从臂 `5B8E112959` 的六个舵机在扭矩关闭时写回原有 `Goal_Position` 也会自动使能。只读现场检查使用 `capture_observation.py`，通过 `Present_Position` 读关节，保留现有扭矩状态。需要使能的控制回合使用已校验的当前姿态作为起始保持目标。
+
 将 `station.template.json` 复制为工位自己的 `station.json`。模板的 head 是 640 × 480 的 Sonix USB2.0_CAM1，wrist 用于策略观测。工位判分只使用固定 head 的原始画面。标定工具输出 JSON 到标准输出，训练客户端读取最终经现场确认的配置。
 
 ## 相机、桌面与块位姿
